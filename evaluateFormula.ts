@@ -14,83 +14,96 @@ import { IParametro, IFuncionalidad } from "./formula.interfaces";
  */
 export const evaluateFormula = (param: IParametro, values: Record<string, any>, funcionalidad: IFuncionalidad) => {
     const rawExpression = param.valueFormula || "";
-
+    if (rawExpression.trim() === '') {
+        return '';
+    }
     // 1. CREAR UN MAPA DE TÍTULOS -> DEFINICIÓN DE PARÁMETRO
     // Lo creamos una vez para búsquedas eficientes dentro del 'replace'
     const paramMap = new Map(funcionalidad.parametros.map(p => [p.titulo, p]));
 
-    const expr = rawExpression.replace(/{{(.*?)}}/g, (_, key) => {
-        const cleanKey = key.trim(); // ej: "DEPENDENCIA.value" o "JOIN"
+    let expr;
+    try {
+        expr = rawExpression.replace(/{{(.*?)}}/g, (_, key) => {
+            const cleanKey = key.trim(); // ej: "DEPENDENCIA.value" o "JOIN"
 
-        // 2. LÓGICA MEJORADA PARA ACCEDER A PROPIEDADES (ej. "DEPENDENCIA.value")
-        const parts = cleanKey.split('.');
-        const tituloPrincipal = parts[0]; // ej: "DEPENDENCIA"
+            // 2. LÓGICA MEJORADA PARA ACCEDER A PROPIEDADES (ej. "DEPENDENCIA.value")
+            const parts = cleanKey.split('.');
+            const tituloPrincipal = parts[0]; // ej: "DEPENDENCIA"
 
-        let value = values[tituloPrincipal]; // ej: { label: 'NOMBRE 2', value: '...id...' }
-        const paramDef = paramMap.get(tituloPrincipal);
-        const paramType = paramDef?.tipo;
-
-        // Si hay partes (ej. .value, .label), intentamos acceder a ellas
-        if (parts.length > 1) {
-            try {
-                // Empezamos en i = 1 para saltar el tituloPrincipal
-                for (let i = 1; i < parts.length; i++) {
-                    value = value[parts[i]]; // value = value['value']
-                }
-            } catch (e) {
-                value = null; // Error si intentamos leer .value de algo que no es un objeto
+            let value = values[tituloPrincipal]; // ej: { label: 'NOMBRE 2', value: '...id...' }
+            const paramDef = paramMap.get(tituloPrincipal);
+            if (!paramDef) {
+                // Si el placeholder no existe, la fórmula es inválida.
+                throw new Error(`Placeholder "${tituloPrincipal}" no encontrado.`);
             }
+            const paramType = paramDef?.tipo;
 
-            // Si NO hay partes (ej. {{JOIN}} o {{DEPENDENCIA}})
-            // aplicamos tu lógica de tipos original
-        } else if (paramType === 'desplegable-automatico') {
-            // Esta es tu lógica de fallback para 'desplegable-automatico'
-            if (value && typeof value === 'object' && 'value' in value) {
-                if (value?.value && typeof value?.value === 'object' && paramDef?.viewConfig?.labelKey) {
-                    value = value?.value[paramDef?.viewConfig?.labelKey];
+            // Si hay partes (ej. .value, .label), intentamos acceder a ellas
+            if (parts.length > 1) {
+                try {
+                    // Empezamos en i = 1 para saltar el tituloPrincipal
+                    for (let i = 1; i < parts.length; i++) {
+                        value = value[parts[i]]; // value = value['value']
+                    }
+                } catch (e) {
+                    value = null; // Error si intentamos leer .value de algo que no es un objeto
+                }
+
+                // Si NO hay partes (ej. {{JOIN}} o {{DEPENDENCIA}})
+                // aplicamos tu lógica de tipos original
+            } else if (paramType === 'desplegable-automatico') {
+                // Esta es tu lógica de fallback para 'desplegable-automatico'
+                if (value && typeof value === 'object' && 'value' in value) {
+                    if (value?.value && typeof value?.value === 'object' && paramDef?.viewConfig?.labelKey) {
+                        value = value?.value[paramDef?.viewConfig?.labelKey];
+                    } else {
+                        value = value.label;
+                    }
+                }
+                // 'value' ahora es el string del label o la propiedad anidada
+
+            } else if (paramType === 'number' || paramType === 'desplegable-personalizado') {
+                const parsed = parseFloat(value);
+                value = !isNaN(parsed) ? parsed : 0; // Usar número, no string
+
+            } else if (paramType === 'formula' || paramType === 'JOIN') {
+                if (typeof value === 'number') {
+                    value = value; // Ya es un número
+                } else if (typeof value === 'string') {
+                    const numberMatch = value.match(/-?\d+(\.\d+)?/g);
+                    if (numberMatch && numberMatch.length > 0) {
+                        value = parseFloat(numberMatch[numberMatch.length - 1]);
+                    } else {
+                        // AQUÍ ESTÁ EL CAMBIO DE LÓGICA
+                        // Si es un string sin número, lo tratamos como string
+                        // (Aplica para 'formula' y 'JOIN' consistentemente)
+                        // 'value' ya es el string, así que no hacemos nada
+                    }
                 } else {
-                    value = value.label;
+                    value = 0; // Fallback
                 }
             }
-            // 'value' ahora es el string del label o la propiedad anidada
 
-        } else if (paramType === 'number' || paramType === 'desplegable-personalizado') {
-            const parsed = parseFloat(value);
-            value = !isNaN(parsed) ? parsed : 0; // Usar número, no string
-
-        } else if (paramType === 'formula' || paramType === 'JOIN') {
+            // 3. CONVERSIÓN FINAL DEL VALOR
+            // Al final, decidimos si debe ser un número o un string
+            if (typeof value === 'string') {
+                // Escapamos comillas simples y envolvemos en comillas dobles
+                return `"${value.replace(/"/g, '\\"')}"`;
+            }
             if (typeof value === 'number') {
-                value = value; // Ya es un número
-            } else if (typeof value === 'string') {
-                const numberMatch = value.match(/-?\d+(\.\d+)?/g);
-                if (numberMatch && numberMatch.length > 0) {
-                    value = parseFloat(numberMatch[numberMatch.length - 1]);
-                } else {
-                    // AQUÍ ESTÁ EL CAMBIO DE LÓGICA
-                    // Si es un string sin número, lo tratamos como string
-                    // (Aplica para 'formula' y 'JOIN' consistentemente)
-                    // 'value' ya es el string, así que no hacemos nada
-                }
-            } else {
-                value = 0; // Fallback
+                return value.toString();
             }
-        }
+            if (value === null || value === undefined) {
+                return 'null'; // Convertir a 'null' literal en JS
+            }
+            // Fallback para booleanos u otros tipos
+            return String(value);
+        });
+    } catch (error) {
+        // Captura el error de placeholder no encontrado
+        return '';
+    }
 
-        // 3. CONVERSIÓN FINAL DEL VALOR
-        // Al final, decidimos si debe ser un número o un string
-        if (typeof value === 'string') {
-            // Escapamos comillas simples y envolvemos en comillas dobles
-            return `"${value.replace(/"/g, '\\"')}"`;
-        }
-        if (typeof value === 'number') {
-            return value.toString();
-        }
-        if (value === null || value === undefined) {
-            return 'null'; // Convertir a 'null' literal en JS
-        }
-        // Fallback para booleanos u otros tipos
-        return String(value);
-    });
 
     // 4. EVALUACIÓN SEGURA
     try {
